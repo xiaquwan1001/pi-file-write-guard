@@ -1,4 +1,4 @@
-# pi-write-guard
+# pi-file-write-guard
 
 Stop pi's agent from destroying a file it only half-saw.
 
@@ -15,7 +15,7 @@ This extension adds that missing layer to the built-in `write` / `edit` tools, i
 inside `codemode` scripts.
 
 ```bash
-pi install npm:pi-write-guard
+pi install npm:pi-file-write-guard
 ```
 
 ## What it blocks

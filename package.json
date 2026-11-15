@@ -1,5 +1,5 @@
 {
-	"name": "pi-write-guard",
+	"name": "pi-file-write-guard",
 	"version": "0.1.0",
 	"description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
 	"license": "MIT",
@@ -14,7 +14,7 @@
 	],
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/xiaquwan1001/pi-write-guard.git"
+		"url": "git+https://github.com/xiaquwan1001/pi-file-write-guard.git"
 	},
 	"files": [
 		"extensions",

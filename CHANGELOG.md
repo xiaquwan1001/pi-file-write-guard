@@ -2,6 +2,9 @@
 
 ## 0.1.0 (2026-11-15)
 
+- Published as `pi-file-write-guard` (`pi-write-guard` is blocked by an unrelated unpublished
+  package on the registry).
+
 - `truncated_write`: block writing back a truncated read (content-shape detection, no session state,
   survives resume/compaction).
 - `not_read`: block overwriting an existing file that was never read in this session.

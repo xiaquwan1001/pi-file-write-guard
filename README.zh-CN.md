@@ -1,4 +1,4 @@
-# pi-write-guard
+# pi-file-write-guard
 
 阻止 pi 的 agent 把「只看到一半的文件」写回去。
 
@@ -11,7 +11,7 @@ pi 内置 `read` 单次最多返回 **2000 行 / 50KB**（硬编码，无设置�
 本扩展给内置 `write` / `edit` 补上这层防护（含 `codemode` 里嵌套的调用）。
 
 ```bash
-pi install npm:pi-write-guard
+pi install npm:pi-file-write-guard
 ```
 
 ## 拦什么
