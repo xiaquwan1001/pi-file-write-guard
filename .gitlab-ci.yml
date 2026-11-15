@@ -1,9 +1,13 @@
 stages: [check]
 
+# Runs on the local USTC shell runner: its default PATH has node but no npm, so bring a complete
+# toolchain forward explicitly before using it.
 check:
   stage: check
   script:
+    - export PATH="${HOME}/.local/share/pi-node/current/bin:${PATH}"
     - node --version
+    - npm --version
     - npm ci --no-audit --no-fund
     - npm run check
     - npm pack --dry-run
