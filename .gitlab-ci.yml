@@ -1,0 +1,9 @@
+stages: [check]
+
+check:
+  stage: check
+  script:
+    - node --version
+    - npm ci --no-audit --no-fund
+    - npm run check
+    - npm pack --dry-run
