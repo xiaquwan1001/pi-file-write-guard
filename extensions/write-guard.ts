@@ -6,8 +6,13 @@
  * Three independent gates, cheapest first:
  *   1. `truncated_write` (shape-based, no session state): the new content is still line-aligned with
  *      the file it overwrites, only shorter — the signature of writing back a truncated read.
- *   2. `not_read`: overwriting an existing file that was never read in this session.
+ *   2. `not_read`: overwriting an existing file that was never read in this session *and* whose
+ *      content the new bytes do not reproduce (a high survival ratio is self-evidencing and passes).
  *   3. `modified_since_read`: the file moved on after the read, so the model's copy is stale.
+ *
+ * Gates 2 and 3 default to `write` only (`readGateTools`): pi's built-in `edit` re-reads the file and
+ * requires a unique oldText match, so gating it costs a turn and protects nothing. Each gate has its
+ * own severity (`codes`), so one rule can be downgraded without disarming the others.
  *
  * Every gate has a bounded escape (see README) so a model can never deadlock on the guard, while a
  * blind identical retry does not pass.
@@ -18,18 +23,18 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig, type GuardConfig } from "../src/config.ts";
+import { loadConfig, type CodeMode, type GateCodeName, type GuardConfig } from "../src/config.ts";
 import { matchesAnyGlob } from "../src/glob.ts";
 import {
 	ReadStateTable,
 	decideReadGate,
 	hashText,
 	normalizeKey,
-	type GateCode,
 	type ReadKind,
 } from "../src/readstate.ts";
 import { replayReadState } from "../src/replay.ts";
-import { analyzeShrink, buildTruncationReason } from "../src/shape.ts";
+import { analyzeShrink, analyzeSurvival, buildTruncationReason } from "../src/shape.ts";
+import { bashMutationReason, detectBashMutation } from "../src/bashgate.ts";
 
 /** Do not pull multi-megabyte binaries/logs into the guard. */
 const MAX_INSPECT_BYTES = 32 * 1024 * 1024;
@@ -75,13 +80,22 @@ function clearAttempt(id: string): void {
  * Shared escape/loop-breaker: the third identical attempt is released, and callers may pass an
  * additional "the model has already looked at what it is overwriting" signal.
  */
+function codeModeOf(code: GateCodeName, cfg: GuardConfig): CodeMode {
+	if (cfg.mode === "warn") return "warn";
+	return cfg.codes[code] ?? "block";
+}
+
 function releaseOrBlock(options: {
 	id: string;
-	code: GateCode | "truncated_write";
+	code: GateCodeName;
 	reason: string;
 	informed: boolean;
 	ctx: ExtensionContext | undefined;
 }): { block: true; reason: string } | undefined {
+	const cfg = configOf(options.ctx);
+	const mode = codeModeOf(options.code, cfg);
+	if (mode === "off") return undefined;
+
 	const previous = attemptCount(options.id);
 	if (previous >= 2 || options.informed) {
 		clearAttempt(options.id);
@@ -90,8 +104,7 @@ function releaseOrBlock(options: {
 	}
 	countAttempt(options.id);
 
-	const cfg = configOf(options.ctx);
-	if (cfg.mode === "warn") {
+	if (mode === "warn") {
 		options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
 		console.error(`[write-guard] warn-only ${options.code}: ${options.reason.split("\n")[0]}`);
 		return undefined;
@@ -121,12 +134,38 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_compact", async (_event, ctx) => rebuild(ctx));
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "write" && event.toolName !== "edit") return;
+		// 0. Bash file-mutation marker: the bypass path around every gate below. Warn-only by default.
+		if (event.toolName === "bash") {
+			const cfgEarly = configOf(ctx);
+			if (cfgEarly.enabled && codeModeOf("bash_mutation", cfgEarly) !== "off") {
+				const command = (event.input as { command?: unknown } | undefined)?.command;
+				if (typeof command === "string") {
+					const mutation = detectBashMutation(command);
+					if (mutation) {
+						const blocked = releaseOrBlock({
+							id: `bash_mutation|${normalizeKey(command)}`,
+							code: "bash_mutation",
+							reason: bashMutationReason(command, mutation),
+							informed: false,
+							ctx,
+						});
+						if (blocked) return blocked;
+					}
+				}
+			}
+		}
+
+		const isWrite = event.toolName === "write";
+		if (!isWrite && event.toolName !== "edit") return;
 		const input = event.input as { path?: unknown; content?: unknown };
 		if (typeof input?.path !== "string") return;
 
 		const cfg = configOf(ctx);
 		if (!cfg.enabled) return;
+		// `edit` is out by default: pi's edit re-reads the file and demands a unique oldText match, so
+		// a successful edit already proves the model saw the content, and a stale copy fails harmlessly.
+		const readGatesApply = isWrite || cfg.readGateTools.includes(event.toolName);
+		if (!readGatesApply) return;
 
 		const cwd = ctx?.cwd ?? process.cwd();
 		const absolutePath = absolutePathOf(input.path, cwd);
@@ -154,7 +193,7 @@ export default function (pi: ExtensionAPI) {
 
 		// 1. Truncation write-back: shape-based, needs no session state, so it also works after
 		//    resume/compaction where read records may be gone.
-		if (event.toolName === "write" && typeof input.content === "string") {
+		if (isWrite && typeof input.content === "string" && codeModeOf("truncated_write", cfg) !== "off") {
 			const shape = analyzeShrink(existing, input.content);
 			if (shape.kind !== "none") {
 				const blocked = releaseOrBlock({
@@ -171,28 +210,38 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		// 2 + 3. Read-before-write and staleness.
-		let currentContentHash: string | undefined;
-		if (entry?.contentHash !== undefined && currentMtimeMs > entry.mtimeMs && info.size <= MAX_HASH_BYTES) {
-			currentContentHash = hashText(existing);
+		const notReadOn = cfg.requireRead && isWrite && codeModeOf("not_read", cfg) !== "off";
+		const staleOn = cfg.checkStaleness && readGatesApply && codeModeOf("modified_since_read", cfg) !== "off";
+		if (notReadOn || staleOn) {
+			let currentContentHash: string | undefined;
+			if (staleOn && entry?.contentHash !== undefined && currentMtimeMs > entry.mtimeMs && info.size <= MAX_HASH_BYTES) {
+				currentContentHash = hashText(existing);
+			}
+			// Self-evidencing: how much of the file the model is clearly reproducing rather than erasing.
+			const keptRatio =
+				!entry && notReadOn && typeof input.content === "string" ? analyzeSurvival(existing, input.content).keptRatio : undefined;
+			const gate = decideReadGate({
+				displayPath,
+				currentMtimeMs,
+				currentContentHash,
+				entry,
+				requireRead: notReadOn,
+				checkStaleness: staleOn,
+				keptRatio,
+				keepRatio: cfg.keepRatio,
+			});
+			if (gate.action === "block" && gate.code && gate.reason) {
+				const payload = typeof input.content === "string" ? input.content : JSON.stringify(event.input);
+				const blocked = releaseOrBlock({
+					id: `${gate.code}|${key}|${hashText(payload)}`,
+					code: gate.code,
+					reason: gate.reason,
+					informed: false,
+					ctx,
+				});
+				if (blocked) return blocked;
+			}
 		}
-		const gate = decideReadGate({
-			displayPath,
-			currentMtimeMs,
-			currentContentHash,
-			entry,
-			requireRead: cfg.requireRead,
-			checkStaleness: cfg.checkStaleness,
-		});
-		if (gate.action === "allow" || !gate.code || !gate.reason) return;
-
-		const payload = typeof input.content === "string" ? input.content : JSON.stringify(event.input);
-		return releaseOrBlock({
-			id: `${gate.code}|${key}|${hashText(payload)}`,
-			code: gate.code,
-			reason: gate.reason,
-			informed: false,
-			ctx,
-		});
 	});
 
 	// Record what the model has actually seen / written, so the gates above stay honest.

@@ -78,6 +78,39 @@ export function analyzeShrink(existing: string, next: string): ShrinkAnalysis {
 	return { kind: "none", ...stats };
 }
 
+/**
+ * Line survival between the old and the new content: how much of what the file already contained is
+ * still there. A model that reproduces those lines without ever reading the file had to know them,
+ * so a high survival ratio is self-evidencing; a near-zero ratio is a blind clobber.
+ */
+export interface SurvivalAnalysis {
+	/** Distinct non-blank lines in the existing file. */
+	existingLines: number;
+	/** How many of those still appear somewhere in the new content. */
+	keptLines: number;
+	/** `keptLines / existingLines`, or 1 for a file with no non-blank lines. */
+	keptRatio: number;
+}
+
+export function analyzeSurvival(existing: string, next: string): SurvivalAnalysis {
+	const existingSet = new Set<string>();
+	for (const line of splitLines(existing)) {
+		const trimmed = line.trim();
+		if (trimmed.length > 0) existingSet.add(trimmed);
+	}
+	if (existingSet.size === 0) return { existingLines: 0, keptLines: 0, keptRatio: 1 };
+
+	const nextSet = new Set<string>();
+	for (const line of splitLines(next)) {
+		const trimmed = line.trim();
+		if (trimmed.length > 0) nextSet.add(trimmed);
+	}
+
+	let keptLines = 0;
+	for (const line of existingSet) if (nextSet.has(line)) keptLines++;
+	return { existingLines: existingSet.size, keptLines, keptRatio: keptLines / existingSet.size };
+}
+
 export function buildTruncationReason(path: string, analysis: ShrinkAnalysis): string {
 	const dropped = analysis.existingLines - analysis.nextLines;
 	const shape =

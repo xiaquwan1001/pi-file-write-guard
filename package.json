@@ -1,6 +1,6 @@
 {
 	"name": "pi-file-write-guard",
-	"version": "0.1.0",
+	"version": "0.3.0",
 	"description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
 	"license": "MIT",
 	"type": "module",

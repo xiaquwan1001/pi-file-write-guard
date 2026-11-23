@@ -36,6 +36,10 @@ export interface GateInput {
 	entry: ReadEntry | undefined;
 	requireRead: boolean;
 	checkStaleness: boolean;
+	/** Share of the existing content the new one keeps; only consulted when the file was never read. */
+	keptRatio?: number;
+	/** At or above this survival ratio an unread overwrite counts as self-evidencing. */
+	keepRatio?: number;
 }
 
 export interface GateDecision {
@@ -54,10 +58,14 @@ export function normalizeKey(absolutePath: string, platform: string = process.pl
 	return platform === "win32" ? forward.toLowerCase() : forward;
 }
 
-export function notReadReason(displayPath: string): string {
+export function notReadReason(displayPath: string, keptRatio?: number): string {
 	return [
-		`write blocked by write-guard: ${displayPath} has not been read in this session, so a full overwrite would replace content nobody has looked at.`,
-		"Read it first (read with offset/limit for a large file), or make a targeted change with edit. If the path is a typo and you meant a new file, check the path.",
+		`write blocked by write-guard: ${displayPath} was never read in this session and the new content keeps almost none of it` +
+			(keptRatio === undefined ? "." : ` (${Math.round(keptRatio * 100)}% of its lines survive).`),
+		"A full overwrite would erase content nobody has looked at. Pick one:",
+		"  1. small change: use edit (oldText/newText) — it is not gated, and an unmatched oldText fails harmlessly;",
+		"  2. intended rewrite: read the file first (offset/limit for a large file), then re-issue the write;",
+		`  3. keep going anyway: a third identical attempt is released, so you cannot deadlock on this.`,
 		"(write-guard: not_read)",
 	].join("\n");
 }
@@ -76,7 +84,8 @@ export function staleReason(displayPath: string): string {
  * | condition | outcome |
  * | --- | --- |
  * | target does not exist | allow (a new file cannot clobber anything) |
- * | never read in this session | block `not_read` (unless `requireRead: false`) |
+ * | never read, new content keeps `keepRatio` of the old lines | allow (self-evidencing) |
+ * | never read | block `not_read` (unless `requireRead: false`) |
  * | mtime moved forward, content differs from the read | block `modified_since_read` |
  * | mtime moved forward, content identical to the read (touch) | allow |
  * | mtime equal or older | allow |
@@ -86,9 +95,10 @@ export function decideReadGate(input: GateInput): GateDecision {
 
 	const { entry } = input;
 	if (!entry) {
-		return input.requireRead
-			? { action: "block", code: "not_read", reason: notReadReason(input.displayPath) }
-			: { action: "allow" };
+		if (!input.requireRead) return { action: "allow" };
+		// Reproducing the existing lines proves the model saw them; blocking there would only cost a turn.
+		if (input.keptRatio !== undefined && input.keptRatio >= (input.keepRatio ?? 0.5)) return { action: "allow" };
+		return { action: "block", code: "not_read", reason: notReadReason(input.displayPath, input.keptRatio) };
 	}
 	if (!input.checkStaleness) return { action: "allow" };
 

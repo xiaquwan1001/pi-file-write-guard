@@ -76,24 +76,52 @@ describe("read-before-write", () => {
 		writeFileSync(file, SMALL);
 		await bootstrap(dir);
 
-		const blocked = await call("write", { path: file, content: "ONE\ntwo\nthree\n" });
+		// Keeps only one of the three existing lines, so it is a blind clobber, not a small change.
+		const blocked = await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" });
 		expect(blocked).toMatchObject({ block: true });
 		expect((blocked as { reason: string }).reason).toContain("not_read");
 
 		await result("read", { path: file });
-		expect(await call("write", { path: file, content: "ONE\ntwo\nthree\n" })).toBeUndefined();
+		expect(await call("write", { path: file, content: "ONE\ntwo-and-a-half\nother\n" })).toBeUndefined();
 	});
 
-	it("applies to edit as well", async () => {
+	it("does not gate edit: pi's edit already re-reads the file and requires a unique oldText match", async () => {
 		const file = join(dir, "code.ts");
 		writeFileSync(file, "const a = 1;\n");
 		await bootstrap(dir);
 
-		const blocked = await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] });
-		expect(blocked).toMatchObject({ block: true });
-
-		await result("read", { path: file });
 		expect(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] })).toBeUndefined();
+	});
+
+	it("does not gate edit even when the file moved on after it was read", async () => {
+		const file = join(dir, "stale.ts");
+		writeFileSync(file, "const a = 1;\n");
+		await bootstrap(dir);
+		await result("read", { path: file });
+		writeFileSync(file, "const a = 1; // touched\n");
+		const later = new Date(Date.now() + 5000);
+		utimesSync(file, later, later);
+
+		expect(await call("edit", { path: file, edits: [{ oldText: "1", newText: "2" }] })).toBeUndefined();
+	});
+
+	it("allows a small change written through write when it keeps the file's content", async () => {
+		const file = join(dir, "small-change.ts");
+		writeFileSync(file, SMALL);
+		await bootstrap(dir);
+
+		// Never read in this session, but the new content reproduces what is there: self-evidencing.
+		expect(await call("write", { path: file, content: "one\ntwo!\nthree\n" })).toBeUndefined();
+	});
+
+	it("still blocks a blind clobber that keeps nothing", async () => {
+		const file = join(dir, "victim.sh");
+		writeFileSync(file, "#!/bin/sh\necho one\necho two\necho three\n");
+		await bootstrap(dir);
+
+		const blocked = await call("write", { path: file, content: "totally\ndifferent\n" });
+		expect(blocked).toMatchObject({ block: true });
+		expect((blocked as { reason: string }).reason).toContain("not_read");
 	});
 });
 
@@ -184,6 +212,57 @@ describe("scope and escapes", () => {
 		writeFileSync(configPath, JSON.stringify({ enabled: false }));
 		await bootstrap(dir);
 		expect(await call("write", { path: other, content: "c\n" })).toBeUndefined();
+	});
+
+	it("honours per-gate severity: not_read off leaves staleness armed", async () => {
+		const file = join(dir, "per-code.txt");
+		writeFileSync(file, SMALL);
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		const configPath = join(dir, ".pi", "write-guard.json");
+		writeFileSync(configPath, JSON.stringify({ codes: { not_read: "off" } }));
+		await bootstrap(dir);
+
+		// not_read is off, so an unread blind clobber passes...
+		expect(await call("write", { path: file, content: "totally\ndifferent\n" })).toBeUndefined();
+
+		// ...but staleness still fires for a file read before an external change.
+		writeFileSync(file, SMALL);
+		await result("read", { path: file });
+		writeFileSync(file, `${SMALL}external\n`);
+		const bumped = new Date(Date.now() + 5000);
+		utimesSync(file, bumped, bumped);
+		const blocked = await call("write", { path: file, content: SMALL });
+		expect((blocked as { reason: string }).reason).toContain("modified_since_read");
+	});
+
+	it("honours codes.not_read: warn (notifies, still writes)", async () => {
+		const file = join(dir, "warned-code.txt");
+		writeFileSync(file, "alpha\nbeta\n");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ codes: { not_read: "warn" } }));
+		await bootstrap(dir);
+
+		expect(await call("write", { path: file, content: "gamma\ndelta\n" })).toBeUndefined();
+	});
+
+	it("marks bash file mutations (warn by default), and can block them per config", async () => {
+		const file = join(dir, "out.txt");
+		writeFileSync(file, "keep\n");
+		await bootstrap(dir);
+
+		// Default severity for bash_mutation is warn: notify, still run.
+		expect(await call("bash", { command: `echo x > ${file}` })).toBeUndefined();
+		expect(readFileSync(file, "utf8")).toBe("keep\n");
+
+		// Flipping the gate to block stops the same command.
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		const configPath = join(dir, ".pi", "write-guard.json");
+		writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "block" } }));
+		await bootstrap(dir);
+		const blocked = await call("bash", { command: `echo x > ${file}` });
+		expect(blocked).toMatchObject({ block: true });
+		expect((blocked as { reason: string }).reason).toContain("bash_mutation");
+		expect(readFileSync(file, "utf8")).toBe("keep\n");
 	});
 
 	it("never touches files itself and passes other tools through", async () => {

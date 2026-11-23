@@ -23,11 +23,28 @@ pi install npm:pi-file-write-guard
 | code | condition | what it prevents |
 | --- | --- | --- |
 | `truncated_write` | target exists, new content is shorter, and it is still **line-aligned at the same positions** with the file (an exact prefix, or ≤2% positional mismatches) | writing back a truncated read and silently dropping the tail |
-| `not_read` | target exists and was **not read in this session** | clobbering a file nobody looked at (path typo, config rewritten from memory) |
+| `not_read` | target exists, was **not read in this session**, and the new content keeps **less than `keepRatio`** of its existing lines | clobbering a file nobody looked at (path typo, config rewritten from memory) |
 | `modified_since_read` | file mtime moved past the watermark and its content hash differs (a pure `touch` is allowed) | reverting an edit made by the user, another tool, or a previous turn |
+| `bash_mutation` | the `bash` command matches a file-mutating shape (`>`, `>>`, heredoc redirect, `sed -i`, `perl -i`, `tee`, `dd of=`, `truncate`) | file changes sneaking around the gated tools, where neither the reviewable diff nor the gates apply |
+
+**`bash_mutation` defaults to `warn`**: it notifies and lets the command run. Flip it to `"block"` in
+`codes` once you trust the pattern list; the block message always offers the re-run escape (third
+identical attempt), so nothing deadlocks. Read-only forms (`sed -n`, `2>&1`, `/dev/null`) are not
+flagged. Arbitrary shell is Turing-complete — this is a tripwire for the common accidental shapes,
+not a sandbox.
 
 `truncated_write` is shape-based and needs **no session state**, so it keeps working after `resume`,
 `/tree` or compaction — which is why it is the first gate.
+
+**The read gates apply to `write` only** (`readGateTools`). pi's `edit` re-reads the file and requires
+every `oldText` to match a unique region, so a successful edit is itself proof that the model saw the
+content — and a stale copy fails harmlessly. Gating `edit` costs a round trip and protects nothing.
+
+**`not_read` is self-evidencing:** reproducing most of a file's existing lines without reading it is
+only possible if the model already knows them, so an overwrite that keeps ≥ `keepRatio` (default 50%)
+of the existing distinct lines passes. `/tmp/x` clobbered by unrelated content and a path typo still
+block. The check is a set comparison of trimmed non-blank lines, so it is position-independent and
+ignores reformatting/reordering.
 
 The block reason carries the recovery path and ends with a machine-matchable line `(write-guard: <code>)`.
 
@@ -38,6 +55,8 @@ The block reason carries the recovery path and ends with a machine-matchable lin
 - **Read what you drop**: for `truncated_write`, a positional read at `offset >= the last line the new
   content keeps` releases the first attempt — the model has actually seen the part it is deleting.
 - **Read fixes it**: one read clears `not_read`; one re-read clears `modified_since_read`.
+- **Use `edit` for a small change**: it is not gated at all — the cheapest escape from `not_read` is a
+  targeted replacement instead of a whole-file rewrite.
 - **Replay on resume**: `session_start`, `session_tree` and `session_compact` rebuild read state from the
   session branch (structured fields only; the watermark is the tool-result timestamp, which is the
   conservative direction).
@@ -52,8 +71,9 @@ the defaults.
 {
   "enabled": true,
   "mode": "block",
-  "requireRead": true,
-  "checkStaleness": true,
+  "codes": { "not_read": "block", "modified_since_read": "block", "truncated_write": "block" },
+  "readGateTools": ["write"],
+  "keepRatio": 0.5,
   "exempt": ["**/generated/**", "/var/log/**"]
 }
 ```
@@ -61,10 +81,15 @@ the defaults.
 | key | default | meaning |
 | --- | --- | --- |
 | `enabled` | `true` | turn the extension off entirely |
-| `mode` | `"block"` | `"warn"` only notifies (migration aid) |
-| `requireRead` | `true` | enforce read-before-write |
-| `checkStaleness` | `true` | enforce the read-watermark check |
+| `mode` | `"block"` | `"warn"` downgrades every gate to a notification (migration aid) |
+| `codes` | all `"block"` except `bash_mutation: "warn"` | per-gate severity: `block`, `warn`, or `off` (off skips the gate *and* its work) |
+| `readGateTools` | `["write"]` | tools the read-state gates apply to; add `"edit"` for the strict behaviour |
+| `keepRatio` | `0.5` | survival ratio above which an unread overwrite counts as self-evidencing |
+| `requireRead` | `true` | legacy alias: `false` means `codes.not_read: "off"` |
+| `checkStaleness` | `true` | legacy alias: `false` means `codes.modified_since_read: "off"` |
 | `exempt` | `[]` | absolute-path globs; a relative pattern is anchored as `**/<pattern>` |
+
+An explicit `codes` key always wins over the legacy boolean.
 
 Globs are matched by this package (`src/glob.ts`), not by `node:path.matchesGlob`: that matcher refuses
 to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails under `~/.cache`.
@@ -72,7 +97,9 @@ to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails un
 ## Limits
 
 - Only the built-in `write` / `edit` tools. `bash` redirection, MCP file tools and other extensions'
-  file tools do not pass through here.
+  file tools do not pass through here. In particular a file read through `bash` (`cat`, `sed -n`) does
+  **not** count as a read: that is the main source of `not_read` false positives, and why `not_read`
+  yields to the survival check instead of insisting on a `read` call.
 - Binary targets (containing NUL) and files over 32MB are skipped.
 - Content hashes are recorded for `write` and for full reads up to 1MB; `edit` records none, so a write
   right after an `edit` of the same file can only pass on an unchanged mtime.
