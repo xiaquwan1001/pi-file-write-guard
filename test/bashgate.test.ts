@@ -33,4 +33,27 @@ describe("bash mutation detection", () => {
 		expect(detectBashMutation("npm run build")).toBeUndefined();
 		expect(detectBashMutation("echo hi | sed 's/h/H/'")).toBeUndefined();
 	});
+
+	// 2026-12-05 审计：`>` 出现在引号里不是重定向，但旧实现按整串正则匹配，把它们全判成文件变异。
+	it("ignores redirection-looking text inside quotes", () => {
+		expect(detectBashMutation('git commit -m "fix: a > b"')).toBeUndefined();
+		expect(detectBashMutation('echo "SELECT * FROM x > 3"')).toBeUndefined();
+		expect(detectBashMutation('rg "foo>bar" src/')).toBeUndefined();
+		expect(detectBashMutation('grep -c x file || echo "a>b"')).toBeUndefined();
+		expect(detectBashMutation("cut -d'>' -f1 x")).toBeUndefined();
+		expect(detectBashMutation(`python3 - <<'PY'\nprint("a > b")\nPY`)).toBeUndefined();
+	});
+
+	it("still flags real redirections that sit next to quoted text", () => {
+		expect(detectBashMutation('git commit -m "a > b" && echo done > /tmp/out.txt')?.kind).toBe("redirect");
+		expect(detectBashMutation(`python3 -c 'print(1)' > out.txt`)?.kind).toBe("redirect");
+		// heredoc 正文里的重定向不算，但 heredoc 自己的 `> target` 算
+		expect(detectBashMutation(`cat <<'EOF' > conf.ini\nkey = a > b\nEOF`)?.kind).toBe("redirect");
+	});
+
+	it("snippet stays readable when the match sits after quoted text", () => {
+		const hit = detectBashMutation('echo "a > b" > real.txt');
+		expect(hit?.kind).toBe("redirect");
+		expect(hit?.snippet).toBe("> real.txt");
+	});
 });

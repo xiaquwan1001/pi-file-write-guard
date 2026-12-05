@@ -1,50 +1,50 @@
 {
-	"name": "pi-file-write-guard",
-	"version": "0.3.0",
-	"description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
-	"license": "MIT",
-	"type": "module",
-	"keywords": [
-		"pi-package",
-		"pi",
-		"pi-extension",
-		"write-guard",
-		"file-safety",
-		"truncation"
-	],
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/xiaquwan1001/pi-file-write-guard.git"
-	},
-	"files": [
-		"extensions",
-		"src",
-		"README.md",
-		"README.zh-CN.md",
-		"CHANGELOG.md",
-		"LICENSE"
-	],
-	"pi": {
-		"extensions": [
-			"./extensions/write-guard.ts"
-		]
-	},
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
-	},
-	"devDependencies": {
-		"@earendil-works/pi-coding-agent": "^1.5.2",
-		"@types/node": "^24.0.0",
-		"typescript": "^5.7.0",
-		"vitest": "^3.2.4"
-	},
-	"scripts": {
-		"typecheck": "tsc --noEmit -p tsconfig.json",
-		"test": "vitest run",
-		"check": "npm run typecheck && npm run test",
-		"pack:check": "npm pack --dry-run"
-	},
-	"engines": {
-		"node": ">=22.19.0"
-	}
+  "name": "pi-file-write-guard",
+  "version": "0.3.1",
+  "description": "Read-before-write, staleness and truncation-write-back protection for pi's built-in write/edit tools",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "write-guard",
+    "file-safety",
+    "truncation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-file-write-guard.git"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/write-guard.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.4"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test",
+    "pack:check": "npm pack --dry-run"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
 }

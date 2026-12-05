@@ -10,19 +10,14 @@
  * Pure module: string in, verdict out; no fs access, fully unit-testable. False negatives are
  * expected (arbitrary shell is Turing-complete); the goal is to catch the common accidental shapes,
  * not to sandbox bash.
+ *
+ * 2026-12-05：匹配前先把「引号内容」和 heredoc 正文抹成空格（保留偏移），否则
+ * `git commit -m "fix: a > b"`、`rg "foo>bar" src/` 都会被当成文件重定向（审计实测）。
  */
 
 export interface BashMutation {
 	/** Short machine-ish tag for the matched shape. */
-	kind:
-		| "redirect"
-		| "append_redirect"
-		| "sed_inplace"
-		| "perl_inplace"
-		| "tee"
-		| "dd_of"
-		| "truncate"
-		| "tee";
+	kind: "redirect" | "append_redirect" | "sed_inplace" | "perl_inplace" | "tee" | "dd_of" | "truncate";
 	/** The fragment of the command that triggered the verdict. */
 	snippet: string;
 }
@@ -30,6 +25,88 @@ export interface BashMutation {
 const REDIRECT_RE = /(?:>>?|&>>?)\s*([^\s;&|<>]+)/g;
 /** Targets that are conventionally not file mutations. */
 const REDIRECT_SKIP = new Set(["&1", "&2", "&-", "/dev/null", "/dev/zero", "/dev/full"]);
+
+/**
+ * 把不可能是 shell 语法的部分抹成等长空格：
+ *   - 单引号 / 双引号里的正文（`echo "a > b"` 的 `>` 不是重定向）；
+ *   - heredoc 正文（`cat <<'EOF' ... EOF`）。
+ * 抹成等长空格是为了让下面的正则命中的偏移能直接回切原文当 snippet。
+ */
+export function maskQuoted(command: string): string {
+	const out: string[] = [];
+	let i = 0;
+	let quote: "'" | '"' | null = null;
+	const heredocs: string[] = [];
+	const blank = (ch: string) => (ch === "\n" ? "\n" : " ");
+
+	while (i < command.length) {
+		const ch = command[i] as string;
+
+		if (quote) {
+			if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+				out.push(" ", " ");
+				i += 2;
+				continue;
+			}
+			if (ch === quote) {
+				quote = null;
+				out.push(blank(ch));
+				i += 1;
+				continue;
+			}
+			out.push(blank(ch));
+			i += 1;
+			continue;
+		}
+
+		if (ch === "\\" && i + 1 < command.length) {
+			out.push(ch, command[i + 1] as string);
+			i += 2;
+			continue;
+		}
+
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			out.push(" ");
+			i += 1;
+			continue;
+		}
+
+		// heredoc 起始：<<[-]?['"]?WORD['"]?  → 记下终止词，正文整段抹掉
+		if (ch === "<" && command[i + 1] === "<") {
+			const rest = command.slice(i);
+			const m = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(rest);
+			if (m) {
+				heredocs.push(m[2] as string);
+				out.push(" ".repeat(m[0].length));
+				i += m[0].length;
+				continue;
+			}
+		}
+
+		if (ch === "\n" && heredocs.length > 0) {
+			out.push("\n");
+			i += 1;
+			// 直接跳到该 heredoc 的终止行（含终止行本身一起抹掉）
+			const lines = command.slice(i).split("\n");
+			let consumed = 0;
+			for (let n = 0; n < lines.length; n++) {
+				const line = lines[n] ?? "";
+				const isEnd = line.trim() === heredocs[0] || line.trim() === heredocs[0]?.replace(/^-/, "");
+				consumed += line.length + 1;
+				if (isEnd) break;
+				out.push(" ".repeat(line.length), "\n");
+			}
+			heredocs.shift();
+			i += consumed;
+			continue;
+		}
+
+		out.push(ch);
+		i += 1;
+	}
+	return out.join("");
+}
 
 function tokens(command: string): string[] {
 	return command.split(/\s+/).filter((t) => t.length > 0);
@@ -46,10 +123,11 @@ function hasFlag(toks: string[], flagExact: string, flagPrefix: string, longFlag
 
 /** First mutating shape in the command, or undefined when nothing recognised matches. */
 export function detectBashMutation(command: string): BashMutation | undefined {
-	const toks = tokens(command);
+	const masked = maskQuoted(command);
+	const toks = tokens(masked);
 
 	// In-place editors: `sed -i`, `sed -i.bak`, `perl -i`, `perl -i.bak`, `--in-place`.
-	const toolMatch = command.match(/(?:^|[;\s|&])(sed|perl)\b/);
+	const toolMatch = masked.match(/(?:^|[;\s|&])(sed|perl)\b/);
 	if (toolMatch) {
 		const flag = hasFlag(toks, "-i", "-i", "--in-place");
 		if (flag) {
@@ -75,10 +153,14 @@ export function detectBashMutation(command: string): BashMutation | undefined {
 	if (tee) return { kind: "tee", snippet: "tee" };
 
 	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. Skip fd dups (2>&1) and /dev/*.
-	for (const match of command.matchAll(REDIRECT_RE)) {
+	for (const match of masked.matchAll(REDIRECT_RE)) {
 		const target: string = match[1] ?? "";
 		if (target.length === 0 || REDIRECT_SKIP.has(target) || target.startsWith("/dev/")) continue;
-		return { kind: match[0].startsWith(">>") ? "append_redirect" : "redirect", snippet: match[0].trim() };
+		const start = match.index ?? 0;
+		return {
+			kind: match[0].startsWith(">>") ? "append_redirect" : "redirect",
+			snippet: command.slice(start, start + match[0].length).trim(),
+		};
 	}
 
 	return undefined;

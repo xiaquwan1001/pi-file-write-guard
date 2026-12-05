@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 — 2026-12-05
+
+- **bash_mutation 不再对引号里的 `>` 误报**：匹配前先把单/双引号正文与 heredoc 正文抹成等长空格
+  （`maskQuoted`），所以 `git commit -m "fix: a > b"`、`rg "foo>bar" src/`、
+  `echo "SELECT * FROM x > 3"` 不再被判成文件变异（默认 warn 也不该有这噪声；设成 block 时会拦正常命令）。
+  真正的重定向照旧命中（包括紧跟在引号段后面的 `> real.txt`、以及 heredoc 自己的 `> conf.ini`），
+  snippet 仍从原文切片，可读。
+- `BashMutation.kind` 联合类型里重复的 `"tee"` 去掉。
+- 测试 4 → 7 条（引号误报的阴性/阳性各一组）。
+
 ## 0.3.0 (2026-11-23)
 
 - `bash_mutation` gate: recognise file-mutating bash shapes (`>`, `>>`, heredoc redirect, `sed -i`,
