@@ -24,6 +24,8 @@ describe("replay from the session branch", () => {
 				toolResult("c1", { toolName: "read", details: { truncation: { truncated: true } } }),
 				readCall("c2", { path: "b.txt", offset: 2001 }),
 				toolResult("c2", { toolName: "read" }),
+				readCall("c4", { path: "e.txt", offset: 5 }),
+				toolResult("c4", { toolName: "read", details: { truncation: { truncated: false } } }),
 				{
 					type: "message",
 					timestamp: at(2),
@@ -34,7 +36,10 @@ describe("replay from the session branch", () => {
 			{ cwd: "/w", platform: "linux" },
 		);
 		expect(table.get(normalizeKey("/w/a.txt", "linux"))?.kind).toBe("truncated");
-		expect(table.get(normalizeKey("/w/b.txt", "linux"))?.kind).toBe("ranged");
+		// No `details` in the tool result: the kind falls back to the conservative "truncated".
+		expect(table.get(normalizeKey("/w/b.txt", "linux"))?.kind).toBe("truncated");
+		// The host reported an untruncated slice: still only part of the file, so "ranged".
+		expect(table.get(normalizeKey("/w/e.txt", "linux"))?.kind).toBe("ranged");
 		expect(table.get(normalizeKey("/w/c.txt", "linux"))?.contentHash).toBe(hashText("hello\n"));
 		expect(table.readOffsetOf(normalizeKey("/w/b.txt", "linux"))).toBe(2001);
 	});
@@ -51,6 +56,6 @@ describe("replay from the session branch", () => {
 			],
 			{ cwd: "/w", platform: "linux" },
 		);
-		expect(table.get(normalizeKey("/w/d.txt", "linux"))?.kind).toBe("full");
+			expect(table.get(normalizeKey("/w/d.txt", "linux"))?.kind).toBe("truncated");
 	});
 });

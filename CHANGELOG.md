@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 — 2026-12-05
+
+- **响亮失败（fail-closed）**：`read` 结果没带 `details.truncation` 时按「截断」而不是「看过全文」处理。
+  谁会看到：只有「`read` 之后文件又被改过、然后再 `write`」这一种情形——现在会被 `modified_since_read` 拦下来
+  （此前放行，可能悄悄回退别人的修改）；首次发生时另报一行 stderr 说明原因。同一规则现在只有 `src/readkind.ts` 一份。
+
 ## 0.3.1 — 2026-12-05
 
 - **bash_mutation 不再对引号里的 `>` 误报**：匹配前先把单/双引号正文与 heredoc 正文抹成等长空格

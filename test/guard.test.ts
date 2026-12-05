@@ -148,11 +148,40 @@ describe("staleness", () => {
 		const file = join(dir, "touched.txt");
 		writeFileSync(file, SMALL);
 		await bootstrap(dir);
-		await result("read", { path: file });
+		// Only a read the host *reported* as untruncated may claim a full view (and record a content hash).
+		await result("read", { path: file }, { details: { truncation: { truncated: false } } });
 
 		const later = new Date(Date.now() + 5000);
 		utimesSync(file, later, later);
 		expect(await call("write", { path: file, content: "one\ntwo!\nthree\n" })).toBeUndefined();
+	});
+
+	it("fails closed when the read result carries no truncation details", async () => {
+		const file = join(dir, "unproven.txt");
+		writeFileSync(file, SMALL);
+		await bootstrap(dir);
+		// Synthesised read result without `details`: the contract does not promise the field, so the guard
+		// must not treat it as "the model saw the whole file".
+		await result("read", { path: file });
+
+		const later = new Date(Date.now() + 5000);
+		utimesSync(file, later, later);
+		const blocked = await call("write", { path: file, content: "one\ntwo!\nthree\n" });
+		expect(blocked).toMatchObject({ block: true });
+		expect((blocked as { reason: string }).reason).toContain("modified_since_read");
+	});
+
+	it("still blocks not_read for a file that only has an unread-path history", async () => {
+		const read = join(dir, "read.txt");
+		const write = join(dir, "never-read.txt");
+		writeFileSync(read, SMALL);
+		writeFileSync(write, SMALL);
+		await bootstrap(dir);
+		await result("read", { path: read });
+
+		const blocked = await call("write", { path: write, content: "ONE\ntwo-and-a-half\nother\n" });
+		expect(blocked).toMatchObject({ block: true });
+		expect((blocked as { reason: string }).reason).toContain("not_read");
 	});
 });
 

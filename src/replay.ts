@@ -10,7 +10,8 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
-import { normalizeKey, hashText, type ReadEntry, type ReadKind, type ReadStateTable } from "./readstate.ts";
+import { readKindOf } from "./readkind.ts";
+import { normalizeKey, hashText, type ReadEntry, type ReadStateTable } from "./readstate.ts";
 
 export interface SessionEntryLike {
 	id?: string;
@@ -54,12 +55,6 @@ function timestampOf(entry: SessionEntryLike, message: Record<string, unknown>):
 	if (candidate === undefined) return undefined;
 	const parsed = typeof candidate === "number" ? candidate : Date.parse(candidate);
 	return Number.isFinite(parsed) ? Math.floor(parsed) : undefined;
-}
-
-function readKindOf(arguments_: Record<string, unknown>, details: unknown): ReadKind {
-	const truncation = isRecord(details) && isRecord(details.truncation) ? details.truncation : undefined;
-	if (truncation?.truncated === true) return "truncated";
-	return arguments_.offset !== undefined || arguments_.limit !== undefined ? "ranged" : "full";
 }
 
 export interface ReplayOptions {

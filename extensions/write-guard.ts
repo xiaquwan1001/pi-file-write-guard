@@ -25,6 +25,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadConfig, type CodeMode, type GateCodeName, type GuardConfig } from "../src/config.ts";
 import { matchesAnyGlob } from "../src/glob.ts";
+import { readKindOf, truncationReported } from "../src/readkind.ts";
 import {
 	ReadStateTable,
 	decideReadGate,
@@ -45,6 +46,8 @@ const table = new ReadStateTable();
 /** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released. */
 const attempts = new Map<string, number>();
 let config: GuardConfig | undefined;
+/** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
+let warnedMissingTruncation = false;
 
 function configOf(ctx: ExtensionContext | undefined): GuardConfig {
 	if (!config) config = loadConfig(ctx?.cwd ?? process.cwd());
@@ -270,11 +273,17 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (!info.isFile()) return;
 
-		const details = event.details as { truncation?: { truncated?: unknown } } | undefined;
+		const details = event.details;
 		let kind: ReadKind = "full";
 		if (name === "read") {
-			if (details?.truncation?.truncated === true) kind = "truncated";
-			else if (input.offset !== undefined || (input as { limit?: unknown }).limit !== undefined) kind = "ranged";
+			kind = readKindOf(input as Record<string, unknown>, details);
+			if (!truncationReported(details) && !warnedMissingTruncation) {
+				warnedMissingTruncation = true;
+				console.error(
+					"[write-guard] read result carries no details.truncation; treating it as a truncated read " +
+						"(fail-closed: an unproven full read must not allow a whole-file overwrite)",
+				);
+			}
 		}
 
 		let contentHash: string | undefined;
