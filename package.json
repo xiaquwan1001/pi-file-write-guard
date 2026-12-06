@@ -16,6 +16,10 @@
     "type": "git",
     "url": "git+https://github.com/xiaquwan1001/pi-file-write-guard.git"
   },
+  "homepage": "https://github.com/xiaquwan1001/pi-file-write-guard#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-file-write-guard/issues"
+  },
   "files": [
     "extensions",
     "src",
