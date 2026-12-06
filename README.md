@@ -34,8 +34,10 @@ pi install npm:pi-file-write-guard
 **`bash_mutation` defaults to `warn`**: it notifies and lets the command run. Flip it to `"block"` in
 `codes` once you trust the pattern list; the block message always offers the re-run escape (third
 identical attempt), so nothing deadlocks. Read-only forms (`sed -n`, `2>&1`, `/dev/null`) are not
-flagged. Arbitrary shell is Turing-complete — this is a tripwire for the common accidental shapes,
-not a sandbox.
+flagged. A redirect is also skipped when its target sits under `os.tmpdir()`/`$TMPDIR` or does not
+exist yet: scratch output and brand-new files cannot overwrite anyone's content (the same rule as
+`not_read`), while an existing file outside the temp dir is still flagged. Arbitrary shell is
+Turing-complete — this is a tripwire for the common accidental shapes, not a sandbox.
 
 `truncated_write` is shape-based and needs **no session state**, so it keeps working after `resume`,
 `/tree` or compaction — which is why it is the first gate.
@@ -49,6 +51,10 @@ only possible if the model already knows them, so an overwrite that keeps ≥ `k
 of the existing distinct lines passes. `/tmp/x` clobbered by unrelated content and a path typo still
 block. The check is a set comparison of trimmed non-blank lines, so it is position-independent and
 ignores reformatting/reordering.
+
+**Path keys are the file's realpath** (falling back to the literal path when it does not exist). A
+symlink, a `./` spelling or — on case-insensitive filesystems such as APFS/NTFS — `Foo.ts` vs `foo.ts`
+all resolve to the same entry, so a read through one spelling covers a write through the other.
 
 The block reason carries the recovery path and ends with a machine-matchable line `(write-guard: <code>)`.
 
@@ -69,7 +75,8 @@ The block reason carries the recovery path and ends with a machine-matchable lin
 
 Global `<agent-dir>/extensions/write-guard.json` (default `~/.pi/agent/extensions/write-guard.json`) is
 deep-merged with project `<cwd>/.pi/write-guard.json`, project winning. A malformed file falls back to
-the defaults.
+the defaults. The files are re-read when either one's mtime changes — at most once per second — so
+editing them takes effect without `/reload`; `session_start`, `/tree` and compaction re-read at once.
 
 ```json
 {

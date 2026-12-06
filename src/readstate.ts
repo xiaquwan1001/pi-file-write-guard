@@ -7,10 +7,12 @@
  *   - has it changed since that read (a stale read plus a full overwrite silently reverts someone
  *     else's edit — the user's, another tool's, or a previous turn's).
  *
- * Pure module: no pi imports, no filesystem access, so every rule is unit-testable.
+ * Pure decision module: no pi imports. The only filesystem access is the injectable `realpathOf` used to
+ * canonicalise path keys, so every rule stays unit-testable.
  */
 
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 
 export type ReadKind = "full" | "ranged" | "truncated";
 
@@ -52,10 +54,29 @@ export function hashText(text: string): string {
 	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-/** Absolute path -> stable key: forward slashes, NFC, lowercased only where the FS ignores case. */
-export function normalizeKey(absolutePath: string, platform: string = process.platform): string {
-	const forward = absolutePath.split("\\").join("/").normalize("NFC");
+/**
+ * Absolute path -> stable key: forward slashes, NFC, and the on-disk name when the path exists.
+ *
+ * `realpath` is what makes aliases agree: symlinks, `..`/`.` segments and — on case-insensitive
+ * filesystems (APFS/NTFS) — `Foo.ts` vs `foo.ts` all have to land on one entry, otherwise a read via
+ * one spelling and a write via the other slips past `not_read`. A path that does not exist cannot be
+ * aliased, so it keeps its literal text; on win32 the key stays lowercased on top of that.
+ */
+export function normalizeKey(
+	absolutePath: string,
+	platform: string = process.platform,
+	realpathOf: (path: string) => string | undefined = realpathOrUndefined,
+): string {
+	const forward = (realpathOf(absolutePath) ?? absolutePath).split("\\").join("/").normalize("NFC");
 	return platform === "win32" ? forward.toLowerCase() : forward;
+}
+
+function realpathOrUndefined(path: string): string | undefined {
+	try {
+		return realpathSync(path);
+	} catch {
+		return undefined;
+	}
 }
 
 export function notReadReason(displayPath: string, keptRatio?: number): string {

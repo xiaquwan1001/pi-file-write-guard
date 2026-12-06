@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GUARD_CONFIG, loadConfig, parseGuardConfig } from "../src/config.ts";
+import {
+	CONFIG_RELOAD_MIN_INTERVAL_MS,
+	ConfigCache,
+	DEFAULT_GUARD_CONFIG,
+	loadConfig,
+	parseGuardConfig,
+} from "../src/config.ts";
 
 describe("config", () => {
 	it("parses and filters raw values", () => {
@@ -55,5 +61,72 @@ describe("config", () => {
 	it("falls back to defaults on a broken file", () => {
 		const config = loadConfig("/proj", { agentDir: "/agent", readText: () => "{not json" });
 		expect(config).toEqual(DEFAULT_GUARD_CONFIG);
+	});
+});
+
+// 2026-12-06 审计 §2.4：config 只 memo 不重读，改 `.pi/write-guard.json` 后不 `/reload` 不生效。
+describe("config hot reload", () => {
+	function countingCache(startMtime: number) {
+		const state = { clock: 1_000_000, mtime: startMtime, loads: 0 };
+		const cache = new ConfigCache({
+			now: () => state.clock,
+			mtimeOf: () => state.mtime,
+			load: () => {
+				state.loads += 1;
+				// 每次重载都换一个可观测的值，看调用方拿到的是新旧哪一份。
+				return parseGuardConfig({ keepRatio: state.loads === 1 ? 0.5 : 0.9 });
+			},
+		});
+		return { cache, state };
+	}
+
+	it("reloads when a config file's mtime moves, at most once per second", () => {
+		const { cache, state } = countingCache(1);
+		expect(cache.get("/proj").keepRatio).toBe(0.5);
+		expect(state.loads).toBe(1);
+
+		// 阴性对照 1：文件改了，但限频窗口内不重载（每秒最多一次）。
+		state.mtime = 2;
+		state.clock += CONFIG_RELOAD_MIN_INTERVAL_MS - 1;
+		expect(cache.get("/proj").keepRatio).toBe(0.5);
+		expect(state.loads).toBe(1);
+
+		// 阳性：窗口过去 + mtime 变了 ⇒ 重载。
+		state.clock += 1;
+		expect(cache.get("/proj").keepRatio).toBe(0.9);
+		expect(state.loads).toBe(2);
+
+		// 阴性对照 2：窗口过去但 mtime 没变 ⇒ 不重复解析（静态解析成本不随调用次数增长）。
+		state.clock += CONFIG_RELOAD_MIN_INTERVAL_MS * 3;
+		expect(cache.get("/proj").keepRatio).toBe(0.9);
+		expect(state.loads).toBe(2);
+	});
+
+	it("re-parses eagerly on invalidate (session_start / tree / compact)", () => {
+		const { cache, state } = countingCache(1);
+		expect(cache.get("/proj").keepRatio).toBe(0.5);
+		cache.invalidate();
+		expect(cache.get("/proj").keepRatio).toBe(0.9);
+		expect(state.loads).toBe(2);
+	});
+
+	it("reloads when only the global config file changes", () => {
+		// 全局那份是唯一带 extensions/ 段的配置路径；只动它的 mtime 也要触发重载。
+		let globalMtime = 10;
+		let clock = 0;
+		let loads = 0;
+		const cache = new ConfigCache({
+			now: () => clock,
+			mtimeOf: (path) => (path.includes("extensions") ? globalMtime : undefined),
+			load: () => {
+				loads += 1;
+				return parseGuardConfig(null);
+			},
+		});
+		expect(cache.get("/proj").keepRatio).toBe(DEFAULT_GUARD_CONFIG.keepRatio);
+		globalMtime = 11;
+		clock += CONFIG_RELOAD_MIN_INTERVAL_MS;
+		expect(cache.get("/proj").keepRatio).toBe(DEFAULT_GUARD_CONFIG.keepRatio);
+		expect(loads).toBe(2);
 	});
 });

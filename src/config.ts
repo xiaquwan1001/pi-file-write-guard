@@ -4,7 +4,7 @@
  * crash a session.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export type GuardMode = "block" | "warn";
@@ -122,11 +122,80 @@ export interface LoadConfigOptions {
 	readText?: (path: string) => string | undefined;
 }
 
+/** The two config files a cwd reads, global first (the project file wins on the merge). */
+export function configPaths(cwd: string, options: { agentDir?: string; env?: NodeJS.ProcessEnv } = {}): [string, string] {
+	const agentDir = options.agentDir ?? resolveAgentDir(options.env);
+	return [join(agentDir, "extensions", "write-guard.json"), join(cwd, ".pi", "write-guard.json")];
+}
+
+/** File mtime, or undefined when the file is absent (created/deleted also counts as a change). */
+function fileMtimeMs(path: string): number | undefined {
+	try {
+		return statSync(path).mtimeMs;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Any config file's mtime moved (including appearing/disappearing) -> a different fingerprint. */
+export function configFingerprint(
+	paths: string[],
+	mtimeOf: (path: string) => number | undefined = fileMtimeMs,
+): string {
+	return paths.map((path) => mtimeOf(path) ?? "-").join("|");
+}
+
+/** Reload interval: editing `.pi/write-guard.json` works without `/reload`, parsing at most once a second. */
+export const CONFIG_RELOAD_MIN_INTERVAL_MS = 1000;
+
+export interface ConfigCacheOptions {
+	now?: () => number;
+	/** mtime lookup, injectable for tests. */
+	mtimeOf?: (path: string) => number | undefined;
+	/** Config load, injectable for tests. */
+	load?: (cwd: string) => GuardConfig;
+}
+
+/**
+ * Process-level config cache with mtime invalidation (REPORT §2.4): pi fires no event when a user edits
+ * `.pi/write-guard.json`, so without this the file only takes effect after `/reload`. The check itself is
+ * throttled to one stat+parse per second, so a per-tool-call lookup stays cheap.
+ */
+export class ConfigCache {
+	private config: GuardConfig | undefined;
+	private cwd: string | undefined;
+	private fingerprint: string | undefined;
+	private checkedAt = Number.NEGATIVE_INFINITY;
+
+	constructor(private readonly options: ConfigCacheOptions = {}) {}
+
+	/** `session_start` / `session_tree` / `session_compact`: the next lookup must re-parse. */
+	invalidate(): void {
+		this.config = undefined;
+		this.cwd = undefined;
+	}
+
+	get(cwd: string): GuardConfig {
+		const now = (this.options.now ?? Date.now)();
+		const due = now - this.checkedAt >= CONFIG_RELOAD_MIN_INTERVAL_MS;
+		if (this.config !== undefined && this.cwd === cwd && !due) return this.config;
+
+		const fingerprint = configFingerprint(configPaths(cwd), this.options.mtimeOf);
+		if (this.config === undefined || this.cwd !== cwd || fingerprint !== this.fingerprint) {
+			this.config = (this.options.load ?? loadConfig)(cwd);
+			this.fingerprint = fingerprint;
+		}
+		this.cwd = cwd;
+		this.checkedAt = now;
+		return this.config;
+	}
+}
+
 export function loadConfig(cwd: string, options: LoadConfigOptions = {}): GuardConfig {
 	const readText =
 		options.readText ??
 		((path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined));
-	const agentDir = options.agentDir ?? resolveAgentDir(options.env);
+	const [globalPath, projectPath] = configPaths(cwd, { agentDir: options.agentDir, env: options.env });
 	const parse = (path: string): Record<string, unknown> => {
 		const text = readText(path);
 		if (text === undefined) return {};
@@ -137,7 +206,7 @@ export function loadConfig(cwd: string, options: LoadConfigOptions = {}): GuardC
 			return {};
 		}
 	};
-	const globalRaw = parse(join(agentDir, "extensions", "write-guard.json"));
-	const projectRaw = parse(join(cwd, ".pi", "write-guard.json"));
+	const globalRaw = parse(globalPath);
+	const projectRaw = parse(projectPath);
 	return parseGuardConfig(deepMerge(globalRaw, projectRaw));
 }

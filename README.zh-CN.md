@@ -23,13 +23,15 @@ pi install npm:pi-file-write-guard
 | `modified_since_read` | 文件 mtime 越过读水位且内容 hash 变了（纯 `touch` 放行） | 把用户/别的工具/上一轮的改动冲掉 |
 | `bash_mutation` | `bash` 命令命中改写文件的形状（`>`、`>>`、heredoc 重定向、`sed -i`、`perl -i`、`tee`、`dd of=`、`truncate`） | 绕过受闸工具改文件：既没有可审的 diff，也逃过所有读态检查 |
 
-**`bash_mutation` 默认 `warn`**：只通知、照常执行。信得过这份模式清单后在 `codes` 里改成 `"block"`；拦下来的文案永远给重发这条退路（第三次相同尝试放行），不会死锁。只读形式（`sed -n`、`2>&1`、`/dev/null`）不标记。任意 shell 是图灵完备的——这是常见误用形状的绊线，不是沙箱。
+**`bash_mutation` 默认 `warn`**：只通知、照常执行。信得过这份模式清单后在 `codes` 里改成 `"block"`；拦下来的文案永远给重发这条退路（第三次相同尝试放行），不会死锁。只读形式（`sed -n`、`2>&1`、`/dev/null`）不标记；重定向目标落在 `os.tmpdir()`/`$TMPDIR` 下、或目标本来就不存在（新建文件）也不标记——临时输出和新文件不可能覆盖别人的内容（与 `not_read` 同口径），非临时目录里的既有文件照旧标记。任意 shell 是图灵完备的——这是常见误用形状的绊线，不是沙箱。
 
 `truncated_write` 是纯内容形状判定，**不依赖会话状态**，所以 `resume`、`/tree`、压缩之后依然有效——这是它排第一的原因。
 
 **读态类 gate 默认只管 `write`**（`readGateTools`）。pi 的 `edit` 每次都会重新读文件、且要求每个 `oldText` 唯一精确命中，所以一次成功的 edit 本身就是“模型看过这块内容”的证明，读到旧副本也只会在匹配失败时无害报错。拦 `edit` 的收益为 0，代价是一次完整往返。
 
 **`not_read` 是自证判据**：没读文件却能把它的绝大多数既有行原样写出来，只说明模型本来就掌握这些内容，所以保留 ≥ `keepRatio`（默认 50%）既有**去重非空行**的覆盖直接放行；`/tmp/x` 被不相干内容冲掉、或路径写错，照旧拦。判据按行集合比较，与位置无关，重排/重排版不误伤。
+
+**路径键取文件的 realpath**（路径不存在时退回原样）：软链、`./` 写法、以及在大小写不敏感文件系统（APFS/NTFS）上的 `Foo.ts` / `foo.ts` 都落在同一个键上，所以用一种写法读过、用另一种写法写不会绕过 `not_read`。
 
 拦截文案里带恢复路径，末行是便于脚本匹配的 `(write-guard: <code>)`。
 
@@ -43,7 +45,7 @@ pi install npm:pi-file-write-guard
 
 ## 配置
 
-全局 `<agent-dir>/extensions/write-guard.json`（默认 `~/.pi/agent/extensions/write-guard.json`）与项目 `<cwd>/.pi/write-guard.json` 深合并，项目优先；坏 JSON 回落默认值。
+全局 `<agent-dir>/extensions/write-guard.json`（默认 `~/.pi/agent/extensions/write-guard.json`）与项目 `<cwd>/.pi/write-guard.json` 深合并，项目优先；坏 JSON 回落默认值。两份文件按 mtime 重读（最多 1 次/秒），所以改配置不必 `/reload`；`session_start`、`/tree`、压缩时立即重读。
 
 ```json
 {

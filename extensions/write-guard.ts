@@ -24,7 +24,7 @@ import { appendFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig, type CodeMode, type GateCodeName, type GuardConfig } from "../src/config.ts";
+import { ConfigCache, type CodeMode, type GateCodeName, type GuardConfig } from "../src/config.ts";
 import { matchesAnyGlob } from "../src/glob.ts";
 import { readKindOf, truncationReported } from "../src/readkind.ts";
 import {
@@ -46,7 +46,8 @@ const MAX_HASH_BYTES = 1024 * 1024;
 const table = new ReadStateTable();
 /** `code|key|contentHash` -> attempts blocked so far, so the third identical attempt is released. */
 const attempts = new Map<string, number>();
-let config: GuardConfig | undefined;
+/** Config is cached per process but re-read when either config file's mtime moves (at most 1/s). */
+const configCache = new ConfigCache();
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
 let warnedMissingTruncation = false;
 
@@ -72,8 +73,7 @@ function diag(message: string): void {
 }
 
 function configOf(ctx: ExtensionContext | undefined): GuardConfig {
-	if (!config) config = loadConfig(ctx?.cwd ?? process.cwd());
-	return config;
+	return configCache.get(ctx?.cwd ?? process.cwd());
 }
 
 function absolutePathOf(path: string, cwd: string): string {
@@ -139,7 +139,8 @@ function releaseOrBlock(options: {
 }
 
 function rebuild(ctx: ExtensionContext): void {
-	config = loadConfig(ctx.cwd);
+	// Session start / tree / compaction re-read the config instead of waiting for the mtime window.
+	configCache.invalidate();
 	table.resetOffsets();
 	table.replaceAll([]);
 	try {
@@ -165,10 +166,10 @@ export default function (pi: ExtensionAPI) {
 			if (cfgEarly.enabled && codeModeOf("bash_mutation", cfgEarly) !== "off") {
 				const command = (event.input as { command?: unknown } | undefined)?.command;
 				if (typeof command === "string") {
-					const mutation = detectBashMutation(command);
+					const mutation = detectBashMutation(command, { cwd: ctx?.cwd ?? process.cwd() });
 					if (mutation) {
 						const blocked = releaseOrBlock({
-							id: `bash_mutation|${normalizeKey(command)}`,
+							id: `bash_mutation|${hashText(command)}`,
 							code: "bash_mutation",
 							reason: bashMutationReason(command, mutation),
 							informed: false,

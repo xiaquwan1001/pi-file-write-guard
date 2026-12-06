@@ -4,7 +4,7 @@
  * also what resets the cached config).
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -292,23 +292,34 @@ describe("scope and escapes", () => {
 	});
 
 	it("marks bash file mutations (warn by default), and can block them per config", async () => {
-		const file = join(dir, "out.txt");
-		writeFileSync(file, "keep\n");
-		await bootstrap(dir);
+		// 工作区本身在 os.tmpdir() 下，而 §2.6 放行临时目录里的重定向；把 os.tmpdir() 指到一个子目录，
+		// 这个目标才是「非临时目录里已存在的文件」。
+		const previousTmpdir = process.env.TMPDIR;
+		const fakeTmp = join(dir, "scratch");
+		process.env.TMPDIR = fakeTmp;
+		mkdirSync(fakeTmp, { recursive: true });
+		try {
+			const file = join(dir, "out.txt");
+			writeFileSync(file, "keep\n");
+			await bootstrap(dir);
 
-		// Default severity for bash_mutation is warn: notify, still run.
-		expect(await call("bash", { command: `echo x > ${file}` })).toBeUndefined();
-		expect(readFileSync(file, "utf8")).toBe("keep\n");
+			// Default severity for bash_mutation is warn: notify, still run.
+			expect(await call("bash", { command: `echo x > ${file}` })).toBeUndefined();
+			expect(readFileSync(file, "utf8")).toBe("keep\n");
 
-		// Flipping the gate to block stops the same command.
-		mkdirSync(join(dir, ".pi"), { recursive: true });
-		const configPath = join(dir, ".pi", "write-guard.json");
-		writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "block" } }));
-		await bootstrap(dir);
-		const blocked = await call("bash", { command: `echo x > ${file}` });
-		expect(blocked).toMatchObject({ block: true });
-		expect((blocked as { reason: string }).reason).toContain("bash_mutation");
-		expect(readFileSync(file, "utf8")).toBe("keep\n");
+			// Flipping the gate to block stops the same command.
+			mkdirSync(join(dir, ".pi"), { recursive: true });
+			const configPath = join(dir, ".pi", "write-guard.json");
+			writeFileSync(configPath, JSON.stringify({ codes: { bash_mutation: "block" } }));
+			await bootstrap(dir);
+			const blocked = await call("bash", { command: `echo x > ${file}` });
+			expect(blocked).toMatchObject({ block: true });
+			expect((blocked as { reason: string }).reason).toContain("bash_mutation");
+			expect(readFileSync(file, "utf8")).toBe("keep\n");
+		} finally {
+			if (previousTmpdir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previousTmpdir;
+		}
 	});
 
 	it("never touches files itself and passes other tools through", async () => {
@@ -318,5 +329,74 @@ describe("scope and escapes", () => {
 		expect(await call("read", { path: file })).toBeUndefined();
 		expect(await call("bash", { command: "true" })).toBeUndefined();
 		expect(readFileSync(file, "utf8")).toBe("keep\n");
+	});
+});
+
+// 2026-12-06 审计 §2.4–2.6：三条边界的行为面（单元层在 config/readstate/bashgate 的用例里）。
+describe("edges", () => {
+	it("hot-reloads the project config on mtime change, at most once per second", async () => {
+		const file = join(dir, "hot.txt");
+		writeFileSync(file, SMALL);
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		const configPath = join(dir, ".pi", "write-guard.json");
+		writeFileSync(configPath, JSON.stringify({ codes: { not_read: "block" } }));
+		await bootstrap(dir);
+		// 内容每次都不同，避开「第三次相同尝试放行」的退路。
+		expect(await call("write", { path: file, content: "x1\ny1\n" })).toMatchObject({ block: true });
+
+		// 改配置不必 /reload：mtime 变了且过了限频窗口就重新解析。
+		const realNow = Date.now();
+		vi.useFakeTimers({ toFake: ["Date"], now: realNow });
+		try {
+			writeFileSync(configPath, JSON.stringify({ codes: { not_read: "off" } }));
+			// mtime 必须真的变（两次写入可能落在同一毫秒），否则测不到 mtime 判据。
+			utimesSync(configPath, new Date(realNow + 5000), new Date(realNow + 5000));
+			vi.setSystemTime(realNow + 500);
+			// 阴性对照：限频窗口（1s）内不重载，仍然是旧配置。
+			expect(await call("write", { path: file, content: "x2\ny2\n" })).toMatchObject({ block: true });
+			vi.setSystemTime(realNow + 2000);
+			expect(await call("write", { path: file, content: "x3\ny3\n" })).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not treat a path alias as an unread file", async () => {
+		const real = join(dir, "aliased.ts");
+		writeFileSync(real, "alpha\nbeta\ngamma\ndelta\n");
+		const link = join(dir, "alias-link.ts");
+		symlinkSync(real, link);
+		await bootstrap(dir);
+		// 通过软链读、通过真实路径写：同一个文件，必须是同一个键。
+		await result("read", { path: link });
+		expect(await call("write", { path: real, content: "totally\ndifferent\n" })).toBeUndefined();
+
+		// 阴性对照：真正没读过的另一个文件照旧被 not_read 拦住。
+		const other = join(dir, "unread.ts");
+		writeFileSync(other, "alpha\nbeta\ngamma\ndelta\n");
+		expect(await call("write", { path: other, content: "totally\ndifferent\n" })).toMatchObject({ block: true });
+	});
+
+	it("lets a bash redirect to a new or temp file through, still flags a real file", async () => {
+		const previousTmpdir = process.env.TMPDIR;
+		const fakeTmp = join(dir, "scratch");
+		process.env.TMPDIR = fakeTmp;
+		mkdirSync(fakeTmp, { recursive: true });
+		try {
+			mkdirSync(join(dir, ".pi"), { recursive: true });
+			writeFileSync(join(dir, ".pi", "write-guard.json"), JSON.stringify({ codes: { bash_mutation: "block" } }));
+			await bootstrap(dir);
+
+			const tracked = join(dir, "app.js");
+			writeFileSync(tracked, "keep\n");
+			// 临时目录里的日志 / 新建文件：不是绕门禁改文件。
+			expect(await call("bash", { command: `node bench.mjs > ${join(fakeTmp, "bench.log")}` })).toBeUndefined();
+			expect(await call("bash", { command: `node bench.mjs > ${join(dir, "fresh.log")}` })).toBeUndefined();
+			// 阴性对照：非临时目录里已存在的文件仍然被拦。
+			expect(await call("bash", { command: `echo x > ${tracked}` })).toMatchObject({ block: true });
+		} finally {
+			if (previousTmpdir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previousTmpdir;
+		}
 	});
 });
