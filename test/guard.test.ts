@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import register from "../extensions/write-guard.ts";
 import { ctxFor, mount } from "./harness.ts";
 
@@ -31,6 +31,23 @@ function newWorkspace(): string {
 
 beforeEach(() => {
 	newWorkspace();
+});
+
+// Must stay first in this file: the notice is once per process, and any earlier read result without
+// `details.truncation` would consume it.
+describe("diagnostics surface", () => {
+	it("reports the missing details.truncation through ui.notify, never raw stderr", async () => {
+		const file = join(dir, "big.txt");
+		writeFileSync(file, ALL);
+		const notes: string[] = [];
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+		await bootstrap(dir);
+		await fire("tool_result", { toolName: "read", input: { path: file }, isError: false, details: undefined }, ctxFor(dir, [], notes));
+
+		expect(notes.join("\n")).toContain("截断");
+		expect(stderr).not.toHaveBeenCalled();
+		stderr.mockRestore();
+	});
 });
 
 describe("truncation write-back", () => {

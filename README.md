@@ -98,6 +98,19 @@ An explicit `codes` key always wins over the legacy boolean.
 Globs are matched by this package (`src/glob.ts`), not by `node:path.matchesGlob`: that matcher refuses
 to let `**` cross a dot-prefixed segment, so `**/generated/**` silently fails under `~/.cache`.
 
+## Output surfaces (no stray stderr)
+
+Everything the user is meant to read goes through `ctx.ui.notify`, which pi renders in the chat stream.
+Diagnostics never write to stderr by default: pi's TUI does not capture `console`/`stderr`, so a bare
+`console.error` lands raw on top of the Working status row / input area (measured 2026-12-05 — the
+"warning inside the input box" report). Trace goes to a file instead:
+
+- `PI_WRITE_GUARD_LOG=/path/to/log` — append one line per gate decision (works in TUI, no screen damage).
+- `PI_WRITE_GUARD_DEBUG=1` — stderr output *only* when no log file is set (interactive debugging).
+
+The one user-facing once-per-process notice (a `read` result with no `details.truncation`) is now an
+`info` notification instead of a stderr line.
+
 ## Limits
 
 - Only the built-in `write` / `edit` tools. `bash` redirection, MCP file tools and other extensions'

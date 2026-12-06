@@ -20,6 +20,7 @@
  * Uninstall: delete this directory, then `/reload`.
  */
 
+import { appendFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -48,6 +49,27 @@ const attempts = new Map<string, number>();
 let config: GuardConfig | undefined;
 /** One debug line per process when the host stops reporting `details.truncation` (see src/readkind.ts). */
 let warnedMissingTruncation = false;
+
+/**
+ * Diagnostics must never write to stderr by default: pi's TUI does not capture console/stderr, so a bare
+ * write lands raw on top of the Working status row / input area (measured 2026-12-05). Trace goes to a
+ * file instead (`PI_WRITE_GUARD_LOG`), or to stderr only under `PI_WRITE_GUARD_DEBUG=1` with no log file.
+ * Anything the user should actually read goes through `ctx.ui.notify` (pi renders it in the chat stream).
+ */
+const DEBUG = process.env.PI_WRITE_GUARD_DEBUG === "1";
+const LOG_FILE = process.env.PI_WRITE_GUARD_LOG ?? "";
+
+function diag(message: string): void {
+	if (LOG_FILE) {
+		try {
+			appendFileSync(LOG_FILE, `${new Date().toISOString()} pid=${process.pid} ${message}\n`);
+		} catch {
+			/* the log is not a critical path */
+		}
+		return;
+	}
+	if (DEBUG) console.error(`[write-guard] ${message}`);
+}
 
 function configOf(ctx: ExtensionContext | undefined): GuardConfig {
 	if (!config) config = loadConfig(ctx?.cwd ?? process.cwd());
@@ -102,17 +124,17 @@ function releaseOrBlock(options: {
 	const previous = attemptCount(options.id);
 	if (previous >= 2 || options.informed) {
 		clearAttempt(options.id);
-		console.error(`[write-guard] released ${options.code} after ${previous} block(s) (informed=${options.informed})`);
+		diag(`released ${options.code} after ${previous} block(s) (informed=${options.informed})`);
 		return undefined;
 	}
 	countAttempt(options.id);
 
 	if (mode === "warn") {
 		options.ctx?.ui.notify(`write-guard（warn）：${options.reason.split("\n")[0]}`, "warning");
-		console.error(`[write-guard] warn-only ${options.code}: ${options.reason.split("\n")[0]}`);
+		diag(`warn-only ${options.code}: ${options.reason.split("\n")[0]}`);
 		return undefined;
 	}
-	console.error(`[write-guard] blocked ${options.code}`);
+	diag(`blocked ${options.code}`);
 	return { block: true, reason: options.reason };
 }
 
@@ -125,12 +147,12 @@ function rebuild(ctx: ExtensionContext): void {
 		replayReadState(table, branch, { cwd: ctx.sessionManager.getCwd() || ctx.cwd });
 	} catch (error) {
 		// A session whose entries cannot be read must not break writing; start with an empty table.
-		console.error(`[write-guard] replay failed: ${(error as Error).message}`);
+		diag(`replay failed: ${(error as Error).message}`);
 	}
 }
 
 export default function (pi: ExtensionAPI) {
-	if (process.env.PI_WRITE_GUARD_DEBUG === "1") console.error("[write-guard] loaded");
+	diag("loaded");
 
 	pi.on("session_start", async (_event, ctx) => rebuild(ctx));
 	pi.on("session_tree", async (_event, ctx) => rebuild(ctx));
@@ -279,10 +301,14 @@ export default function (pi: ExtensionAPI) {
 			kind = readKindOf(input as Record<string, unknown>, details);
 			if (!truncationReported(details) && !warnedMissingTruncation) {
 				warnedMissingTruncation = true;
-				console.error(
-					"[write-guard] read result carries no details.truncation; treating it as a truncated read " +
-						"(fail-closed: an unproven full read must not allow a whole-file overwrite)",
-				);
+				const note =
+					"write-guard：这次 read 的结果没带截断信息，按「截断」处理（fail-closed：没证明看过全文就不能整文件覆盖）。";
+				diag("read result carries no details.truncation; treating it as a truncated read (fail-closed)");
+				try {
+					ctx?.ui?.notify(note, "info");
+				} catch {
+					/* notify 不是关键路径 */
+				}
 			}
 		}
 

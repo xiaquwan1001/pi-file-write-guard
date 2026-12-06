@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.3 — 2026-12-05
+
+- **诊断不再往 stderr 裸写**（实机反馈：「warning 跑到输入框那一栏」）。pi 的 TUI 不接管
+  `console`/`stderr`，所以 `console.error` 会直接把文字盖在 Working 状态行/输入区上；截图上那行
+  `[write-guard] read result carries no details.truncation …` 就是这么来的。
+  现在统一走 `diag()`：`PI_WRITE_GUARD_LOG=<file>` 落文件、或 `PI_WRITE_GUARD_DEBUG=1`（且没设文件）
+  才走 stderr；用户可见的提示一律 `ctx.ui.notify`（pi 渲染在聊天流里）。
+  `read` 结果缺 `details.truncation` 的那条一次性提示改成了 `info` 通知。
+- 测试：`test/guard.test.ts` 新增一格（通知走 `ui.notify`、`console.error` 零调用）。
+
 ## 0.3.2 — 2026-12-05
 
 - **响亮失败（fail-closed）**：`read` 结果没带 `details.truncation` 时按「截断」而不是「看过全文」处理。
