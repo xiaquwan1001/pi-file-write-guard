@@ -99,6 +99,30 @@ describe("bash mutation detection", () => {
 		expect(detect("node bench.mjs >> out.txt")).toBeUndefined();
 	});
 
+	// 2026-12-06 复核 p1-2：“新文件不算变异”对带 `~`/`$VAR`/glob 的目标是安全回归：
+	// 它们解析成 `<cwd>/~/…`（必然不存在）被整条放过，而 shell 会展开到一个可能属于别人的文件。
+	it("flags redirect targets the shell must expand (~ / $VAR / glob)", () => {
+		expect(detect("echo hi > ~/.bashrc")?.kind).toBe("redirect");
+		expect(detect("echo hi >> ~/.bashrc")?.kind).toBe("append_redirect");
+		expect(detect("echo hi > ~/.ssh/authorized_keys")?.kind).toBe("redirect");
+		expect(detect("echo hi > $HOME/.bashrc")?.kind).toBe("redirect");
+		expect(detect("echo hi > ${HOME}/.bashrc")?.kind).toBe("redirect");
+		expect(detect("echo hi > $(mktemp)")?.kind).toBe("redirect");
+		expect(detect("echo hi > `pwd`/x")?.kind).toBe("redirect");
+		expect(detect("echo hi > *.json")?.kind).toBe("redirect");
+		expect(detect("echo hi > src/?oo.ts")?.kind).toBe("redirect");
+		expect(detect("echo hi > src/[ab].ts")?.kind).toBe("redirect");
+		// 临时目录里的 glob 也一样：豁免要查真实路径，而这里根本不知道落点。
+		expect(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-*.log")}`)?.kind).toBe("redirect");
+	});
+
+	// 阴性对照：可静态解析的新文件与临时文件仍放行（否则上一条就等于关掉整个重定向判据）。
+	it("keeps allowing statically resolvable new-file and temp-dir targets", () => {
+		expect(detect("node bench.mjs > fresh-out.txt")).toBeUndefined();
+		expect(detect("node bench.mjs >> fresh-out.txt")).toBeUndefined();
+		expect(detectWithDefaults(`cmd > ${join(tmpdir(), "wg-l11-scratch.log")}`)).toBeUndefined();
+	});
+
 	// 阴性对照：非临时目录里已经存在的文件照旧检出，否则 §2.6 就变成了关掉整个重定向判据。
 	it("still flags existing files outside the temp dir", () => {
 		const tracked = existing("dist/app.js");

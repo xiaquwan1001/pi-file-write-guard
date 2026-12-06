@@ -17,6 +17,11 @@
  * 2026-12-06（审计 §2.6）：重定向目标只在「可能覆盖别人的既有文件」时才算变异——
  * 落在 `os.tmpdir()`/`$TMPDIR` 下（日志、临时输出）或目标本来就不存在（新建文件）都放行，
  * 与 `not_read`「新文件不可能覆盖别人」同口径。已存在的非临时文件照旧检出。
+ *
+ * 2026-12-06（复核 p1-2，修 §2.6 引入的回归）：上面两条放行都要求目标**能静态解析**。
+ * 带 `~`/`$VAR`/反引号/glob 的目标要由 shell 展开，静态拼出来的 `<cwd>/~/…` 不是 shell 真正写的
+ * 那个文件，`exists()` 必然为假 ⇒ `echo hi > ~/.bashrc`、`> $HOME/.bashrc` 被整条放过。
+ * 现在先判「能否静态解析」，判不了就按变异处理（fail-closed：展开后可能落在一个既有文件上）。
  */
 
 import { existsSync } from "node:fs";
@@ -33,6 +38,11 @@ export interface BashMutation {
 const REDIRECT_RE = /(?:>>?|&>>?)\s*([^\s;&|<>]+)/g;
 /** Targets that are conventionally not file mutations. */
 const REDIRECT_SKIP = new Set(["&1", "&2", "&-", "/dev/null", "/dev/zero", "/dev/full"]);
+/**
+ * 需要 shell 展开的目标写法：`~`（家目录）、`$VAR`/`$(…)`、反引号、glob 元字符（`*?[`）。
+ * 命中即无法静态判定落点，`exists()` / 临时目录两条豁免都不再可信。
+ */
+const SHELL_EXPANDED_TARGET = /[~$`*?[]/;
 
 export interface RedirectTargetOptions {
 	/** 相对目标按此目录解析（extension 传 `ctx.cwd`）。 */
@@ -182,6 +192,7 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 
 	// Output redirection: `> file`, `>> file`, `>file`, `&> file`. Skip fd dups (2>&1) and /dev/*,
 	// plus targets a write cannot clobber: temp-dir scratch files and files that do not exist yet.
+	// Targets the shell must expand (`~`, `$VAR`, backticks, globs) get no such exemption.
 	const cwd = options.cwd ?? process.cwd();
 	const tmpDirs = options.tmpDirs ?? [tmpdir()];
 	const exists = options.exists ?? existsSync;
@@ -190,14 +201,15 @@ export function detectBashMutation(command: string, options: RedirectTargetOptio
 		if (target.length === 0 || REDIRECT_SKIP.has(target) || target.startsWith("/dev/")) continue;
 		const start = match.index ?? 0;
 		const snippet = command.slice(start, start + match[0].length).trim();
+		const kind = match[0].startsWith(">>") ? "append_redirect" : "redirect";
+		// 展开前解析得到的路径不是落点：`> ~/.bashrc` 会被当成 `<cwd>/~/.bashrc`（必然不存在）。
+		// 所以这两条豁免之前先判可解析性，判不了按变异处理（fail-closed）。
+		if (SHELL_EXPANDED_TARGET.test(target)) return { kind, snippet };
 		// 相对目标按 cwd 解析后查真实路径：临时目录与新文件都放行，既有文件照旧拦。
 		const resolved = isAbsolute(target) ? target : resolve(cwd, target);
 		if (tmpDirs.some((dir) => underDir(resolved, dir))) continue;
 		if (!exists(resolved)) continue;
-		return {
-			kind: match[0].startsWith(">>") ? "append_redirect" : "redirect",
-			snippet,
-		};
+		return { kind, snippet };
 	}
 
 	return undefined;

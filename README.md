@@ -36,7 +36,10 @@ pi install npm:pi-file-write-guard
 identical attempt), so nothing deadlocks. Read-only forms (`sed -n`, `2>&1`, `/dev/null`) are not
 flagged. A redirect is also skipped when its target sits under `os.tmpdir()`/`$TMPDIR` or does not
 exist yet: scratch output and brand-new files cannot overwrite anyone's content (the same rule as
-`not_read`), while an existing file outside the temp dir is still flagged. Arbitrary shell is
+`not_read`), while an existing file outside the temp dir is still flagged. Those two exemptions need
+a target the path can be resolved for: one the shell has to expand (`~`, `$VAR`, backticks, glob
+metacharacters) is flagged instead — `> ~/.bashrc` and `> $HOME/.bashrc` land on a real file, and
+resolving them before expansion would point at a path that never exists. Arbitrary shell is
 Turing-complete — this is a tripwire for the common accidental shapes, not a sandbox.
 
 `truncated_write` is shape-based and needs **no session state**, so it keeps working after `resume`,
