@@ -1,5 +1,8 @@
 # pi-file-write-guard
 
+> **本仓已归档（2026-12-06）**：源码与 git 历史已并入 monorepo `xiaquwan1001/pi-plugins`（路径 `pi-file-write-guard/`），本仓只读保留。npm 包仍独立发布：`pi-file-write-guard`。
+
+
 Stop pi's agent from destroying a file it only half-saw.
 
 ![gate](docs/demo.png)
